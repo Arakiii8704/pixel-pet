@@ -16,7 +16,7 @@ type State = {
   oy: number
   vx: number
   vy: number
-  grab: { x: number; y: number; sx: number; sy: number; isDragging: boolean } | null
+  grab: { x: number; y: number; sx: number; sy: number; tx: number; ty: number; isDragging: boolean } | null
   isThrown: boolean // 被甩出去：受重力、会撞墙
   splatUntil: number // 撞墙贴住
   landT: number // 落地回弹剩余的跳数
@@ -369,13 +369,12 @@ function frame(
             zs.push([ox + 6.5, oy - 3, '!'])
           }
           break
-        case 7: // 缩进输入框里，探头张望，再蹦出来
-          if (t < 6) sink = t * 0.8
-          else if (t < 24) {
-            sink = 4.8
-            look = Math.floor(t / 5) % 2 ? -1 : 1
-          } else if (t < 28) sink = 4.8 - (t - 24) * 1.6
-          else if (t < 38) dy = JUMP[t - 28] ?? 0
+        case 7: // 蹲低身子左右张望，再蹦起来（输入框是地面，不会钻进去）
+          if (t < 24) {
+            bodyTop = t < 3 ? t * 0.5 : 1.5
+            armL = armR = 0.5
+            look = t < 4 ? 0 : Math.floor(t / 5) % 2 ? -1 : 1
+          } else if (t < 34) dy = JUMP[t - 24] ?? 0
           break
         case 9: // 慢慢眨眼
           isBlink = (t >= 5 && t < 11) || (t >= 14 && t < 18)
@@ -746,14 +745,15 @@ const START: State = {
 }
 
 const TICK_MS = 33
-const DRAG_FOLLOW = 0.5 // 拖动时跟手的程度：小于 1 有点“分量感”
+const DRAG_FOLLOW = 0.55 // 每一跳追上鼠标的比例：小于 1 有点“分量感”，鼠标停了它也会跟上
 const SPRING = 0.14 // 回家的弹簧
 const DAMPING = 0.76
 const SNAP = 0.12
 const GRAVITY = 0.32 // 甩出去之后往下掉
-const THROW_SPEED = 2.5 // 松手时比这快算“甩出去”
+const THROW_SPEED = 1.8 // 松手前 0.1 秒里鼠标比这快（像素/跳）算“甩出去”
+const FLING_WINDOW_MS = 110
 const WALK_SPEED = 0.3 // 散步速度（像素/跳）
-const RUN_SPEED = 1.1 // 跑回家
+const RUN_SPEED = 1.4 // 跑回家（离得远跑得更快，一两秒内到家）
 const STAR_LIFE = 600 // 星星在地上待多久（帧，约 1 分钟）
 const MAX_THROW = 7 // 甩出去的最大速度
 
@@ -761,11 +761,18 @@ const clamp = (v: number, m: number) => Math.max(-m, Math.min(m, v))
 
 // 定时器和鼠标回调只注册一次，用这里读到最新的 props
 const latest = new WeakMap<object, Props>()
+// 最新的状态，同步保存：surface.state 要到下次画的时候才更新，
+// 同一帧里先松手再来一个 move（或计时器），读到旧状态会把“抓着”又写回去，看起来就像粘在鼠标上
+const live = new WeakMap<object, State>()
 
 const Pet: ClientModule<Props, State> = (props, surface) => {
   const { Box, Text } = surface.elements
-  const now = () => surface.state ?? START
-  const patch = (next: Partial<State>) => surface.setState({ ...now(), ...next })
+  const now = () => live.get(surface) ?? surface.state ?? START
+  const patch = (next: Partial<State>) => {
+    const st = { ...now(), ...next }
+    live.set(surface, st)
+    surface.setState(st)
+  }
   latest.set(surface, props)
   const pr = () => latest.get(surface) ?? props
 
@@ -790,6 +797,7 @@ const Pet: ClientModule<Props, State> = (props, surface) => {
 
   if (surface.state === undefined) {
     let tick = 0 // 每个实例自己的计数，不放进 state，免得每 33ms 都重画
+    let samples: { x: number; y: number; t: number }[] = [] // 拖动时鼠标最近的位置，用来算甩的速度
     surface.every(TICK_MS, () => {
       const st = now()
       if (surface.isMotionReduced && !st.grab && st.ox === 0 && st.oy === 0 && !st.isThrown) return
@@ -799,7 +807,16 @@ const Pet: ClientModule<Props, State> = (props, surface) => {
       let isMoving = false
       const p = pr()
 
-      if (st.isThrown && !st.grab) {
+      if (st.grab?.isDragging) {
+        const ox = st.ox + (st.grab.tx - st.ox) * DRAG_FOLLOW
+        const oy = st.oy + (st.grab.ty - st.oy) * DRAG_FOLLOW
+        const vx = ox - st.ox
+        const isFlip = Math.abs(vx) > 0.8 && Math.sign(vx) !== Math.sign(st.vx) && st.vx !== 0
+        if (Math.abs(vx) > 0.01 || Math.abs(oy - st.oy) > 0.01) {
+          Object.assign(next, { ox, oy, vx, vy: oy - st.oy, flips: st.flips + (isFlip ? 1 : 0) })
+          isMoving = true
+        }
+      } else if (st.isThrown && !st.grab) {
         // 甩出去：重力往下掉，撞到左右边就贴住弹回来，落地后跑回家
         let { ox, oy, vx, vy } = st
         vy += GRAVITY
@@ -814,6 +831,11 @@ const Pet: ClientModule<Props, State> = (props, surface) => {
           next.splatUntil = st.f + 4
           next.look = side
         }
+        if (oy < -home().y) {
+          // 撞到顶上（舞台上沿），弹下来
+          oy = -home().y
+          vy = Math.abs(vy) * 0.3
+        }
         if (oy >= 0) {
           oy = 0
           if (vy > 2) vy = -vy * 0.3 // 重重落地弹一下
@@ -827,15 +849,22 @@ const Pet: ClientModule<Props, State> = (props, surface) => {
         if (next.isThrown === undefined) Object.assign(next, { ox, oy, vx, vy })
         isMoving = true
       } else if (!st.grab?.isDragging && (st.ox !== 0 || st.oy !== 0)) {
-        // 轻轻松手：弹簧把它吸回输入框上，带一点过冲
+        // 轻轻松手：横向被弹簧吸回家，竖向往下掉；输入框是地面，落上去压扁一下，绝不沉下去
         const vx = (st.vx - st.ox * SPRING) * DAMPING
-        const vy = (st.vy - st.oy * SPRING) * DAMPING
+        let vy = st.oy < 0 ? st.vy + GRAVITY : 0
         const ox = st.ox + vx
-        const oy = st.oy + vy
-        if (Math.hypot(ox, oy) < SNAP * 6 && Math.hypot(vx, vy) < SNAP * 4) {
-          Object.assign(next, { ox: 0, oy: 0, vx: 0, vy: 0, landT: 10, flips: 0 })
+        let oy = Math.min(0, st.oy + vy)
+        let landT = st.landT
+        if (oy === 0 && st.oy < 0) {
+          if (vy > 2.5) vy = -vy * 0.25 // 摔得重，小弹一下
+          else vy = 0
+          if (st.vy > 1) landT = 10
+          oy = vy < 0 ? vy : 0
+        }
+        if (oy === 0 && Math.abs(ox) < SNAP * 6 && Math.abs(vx) < SNAP * 4) {
+          Object.assign(next, { ox: 0, oy: 0, vx: 0, vy: 0, landT: landT || 10, flips: 0 })
           if (st.flips >= 4) next.dizzyUntil = st.f + 34
-        } else Object.assign(next, { ox, oy, vx, vy })
+        } else Object.assign(next, { ox, oy, vx, vy, landT })
         isMoving = true
       }
       if (st.landT > 0) {
@@ -856,7 +885,7 @@ const Pet: ClientModule<Props, State> = (props, surface) => {
         wTarget = -Math.min(Math.max(0, home().x + 2), 12 + ((st.f * 31) % 34))
       }
       if (st.landT === 0 && !st.isThrown && (st.wx !== wTarget || wTarget !== st.wTarget)) {
-        const speed = st.isRunning ? RUN_SPEED : p.mood === 'idle' ? WALK_SPEED : WALK_SPEED * 3
+        const speed = st.isRunning ? Math.max(RUN_SPEED, Math.abs(st.wx) / 40) : p.mood === 'idle' ? WALK_SPEED : WALK_SPEED * 3
         const d = wTarget - st.wx
         const wx = Math.abs(d) <= speed ? wTarget : st.wx + Math.sign(d) * speed
         Object.assign(next, { wx, wTarget: wx === wTarget && wTarget !== 0 ? 0 : wTarget })
@@ -883,31 +912,37 @@ const Pet: ClientModule<Props, State> = (props, surface) => {
       const hm = home()
 
       if (st.grab) {
-        if (ev.type === 'move') {
+        // 抓着的时候 app 会把鼠标一直交给小人直到松开；要是松开那一下丢了，后面的 move 不再带按钮，就当已经松手
+        const isLostUp = ev.type === 'move' && ev.button === undefined
+        if (ev.type === 'move' && !isLostUp) {
+          const t = Date.now()
+          samples = [...samples.filter(s => t - s.t < 200), { x: p.x, y: p.y, t }]
           const dist = Math.hypot(p.x - st.grab.sx, p.y - st.grab.sy)
           const isDragging = st.grab.isDragging || dist > 1.5
           if (!isDragging) return
-          // 跟着鼠标走，但慢半拍，像拎着有重量的东西
+          // 只记下鼠标要它去哪；计时器每一跳追过去，鼠标停了它也会贴上来
           const tx = Math.max(minOx(), Math.min(maxOx(), p.x - st.grab.x - hm.x))
           const ty = Math.max(-hm.y, Math.min(0, p.y - st.grab.y - hm.y))
-          const ox = st.ox + (tx - st.ox) * DRAG_FOLLOW
-          const oy = st.oy + (ty - st.oy) * DRAG_FOLLOW
-          const vx = ox - st.ox
-          const isFlip = Math.abs(vx) > 0.8 && Math.sign(vx) !== Math.sign(st.vx) && st.vx !== 0
-          return patch({
-            grab: { ...st.grab, isDragging }, ox, oy, vx, vy: oy - st.oy,
-            isPressed: false, landT: 0, flips: st.flips + (isFlip ? 1 : 0),
-          })
+          return patch({ grab: { ...st.grab, isDragging, tx, ty }, isPressed: false, landT: 0 })
         }
-        if (ev.type === 'up') {
+        if (ev.type === 'up' || isLostUp) {
           if (st.grab.isDragging) {
-            const speed = Math.hypot(st.vx, st.vy)
-            // 用力甩 → 飞出去撞墙；拖得很远再放 → 掉下来跑回家；轻轻放 → 吸回去
-            if (speed > THROW_SPEED || st.ox < -30) {
-              return patch({ grab: null, isPressed: false, isThrown: true, vx: clamp(st.vx * 1.6, MAX_THROW), vy: clamp(st.vy * 1.6, MAX_THROW) })
+            // 甩的速度看松手前一小段时间里鼠标本身怎么动，不看小人慢半拍的位置
+            const t = Date.now()
+            const recent = samples.filter(s => t - s.t < FLING_WINDOW_MS)
+            samples = []
+            const a = recent[0]
+            const b = recent[recent.length - 1]
+            const ticks = a && b ? Math.max(1, (b.t - a.t) / TICK_MS) : 1
+            const vx = a && b && b !== a ? (b.x - a.x) / ticks : 0
+            const vy = a && b && b !== a ? (b.y - a.y) / ticks : 0
+            // 用力甩 → 飞出去撞墙；拖得很远再放 → 掉下来跑回家；轻轻放 → 落回输入框、吸回家
+            if (Math.hypot(vx, vy) > THROW_SPEED || st.ox < -30) {
+              return patch({ grab: null, isPressed: false, isThrown: true, vx: clamp(vx * 1.3, MAX_THROW), vy: clamp(vy * 1.3, MAX_THROW) })
             }
-            return patch({ grab: null, isPressed: false, vx: st.vx * 1.4, vy: st.vy * 1.4 })
+            return patch({ grab: null, isPressed: false, vx: st.vx, vy: Math.min(0, st.vy) })
           }
+          if (isLostUp) return patch({ grab: null, isPressed: false })
           // 点击：双击翻跟头；连点 4 下转晕；单击摸摸头
           const last = st.clicks[st.clicks.length - 1]
           const isDouble = last !== undefined && st.f - last <= 3
@@ -942,10 +977,11 @@ const Pet: ClientModule<Props, State> = (props, surface) => {
         }
         if (!isOnPet(p, st)) return
         // 散步途中被抓住：把走出去的距离并进拖动偏移，松手后弹回真正的家
+        samples = []
         const ox = st.ox + st.wx
         patch({
           isPressed: true, ox, wx: 0, wTarget: 0, isRunning: false, isThrown: false, flips: 0,
-          grab: { x: p.x - (hm.x + ox), y: p.y - (hm.y + st.oy), sx: p.x, sy: p.y, isDragging: false },
+          grab: { x: p.x - (hm.x + ox), y: p.y - (hm.y + st.oy), sx: p.x, sy: p.y, tx: ox, ty: st.oy, isDragging: false },
         })
       }
     })
