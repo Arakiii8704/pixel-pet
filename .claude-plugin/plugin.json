@@ -1,0 +1,1 @@
+{ "name": "pixel-pet", "version": "0.1.0", "description": "输入框上方的像素 Claude 小人：干活时敲键盘，完成时蹦跳，出错时难过，闲久了睡觉", "types": "./types/index.d.ts" }
