@@ -1,12 +1,12 @@
 import { expect, test } from 'claude-code/testing'
 
-// floatColumns 120 → 舞台 116 列；floatRows 12 → 12 行。小人身体在家时大约占第 102–110 列、第 10–12 行。
+// floatColumns 120、两边空白各 20 → 舞台 80 列（输入框宽）；floatRows 12 → 12 行。小人身体在家时大约占第 66–74 列、第 10–12 行。
 const BESIDE = {
   plugin: 'pixel-pet',
   component: 'BesidePrompt',
   props: { maxColumns: 20, floatRows: 12, floatColumns: 120, isWorking: false, view: {} },
 } as const
-const ON_PET = { x: 106, y: 10 }
+const ON_PET = { x: 70, y: 10 }
 
 test('the pet clicks, gets dizzy, drags and springs back home', async ($, on) => {
   on('command.register', () => ({ value: { command: 'pet' } }))
@@ -45,9 +45,9 @@ test('the pet clicks, gets dizzy, drags and springs back home', async ($, on) =>
 
     // 拖走：不算摸头
     await ui.pointer({ type: 'down', ...ON_PET, button: 'left' })
-    for (const [x, y] of [[100, 9], [80, 7], [60, 4], [90, 3], [50, 3], [95, 4], [45, 3]]) await ui.pointer({ type: 'move', x, y, button: 'left' })
+    for (const [x, y] of [[65, 9], [55, 7], [40, 4], [60, 3], [30, 3], [62, 4], [25, 3]]) await ui.pointer({ type: 'move', x, y, button: 'left' })
     const n = afters.length
-    await ui.pointer({ type: 'up', x: 45, y: 3, button: 'left' })
+    await ui.pointer({ type: 'up', x: 25, y: 3, button: 'left' })
     expect(afters.slice(n).includes(3000)).toBe(false)
     // 刚放手时它还在半空，家那里点不到它
     expect(await click()).toBe(false)
@@ -55,6 +55,25 @@ test('the pet clicks, gets dizzy, drags and springs back home', async ($, on) =>
     // 放手后自己弹回家：过一会儿在家的位置点它，又能摸头
     await ui.advance(4000)
     expect(await click()).toBe(true)
+
+    // 用力往右上甩：撞墙、掉下来、自己跑回家
+    await ui.pointer({ type: 'down', ...ON_PET, button: 'left' })
+    for (const [x, y] of [[60, 9], [50, 6], [40, 3], [70, 2], [79, 1]]) await ui.pointer({ type: 'move', x, y, button: 'left' })
+    await ui.pointer({ type: 'up', x: 79, y: 1, button: 'left' })
+    await ui.advance(6000)
+    expect(await click()).toBe(true)
+
+    // 轻轻拖一点点再放：吸回去
+    await ui.advance(2000)
+    await ui.pointer({ type: 'down', ...ON_PET, button: 'left' })
+    for (const [x, y] of [[69, 10], [68, 9], [67, 9]]) await ui.pointer({ type: 'move', x, y, button: 'left' })
+    await ui.pointer({ type: 'up', x: 67, y: 9, button: 'left' })
+    await ui.advance(3000)
+    expect(await click()).toBe(true)
+
+    // 点空白处的地面（可能有星星）不会出错
+    await ui.pointer({ type: 'down', x: 20, y: 11, button: 'left' })
+    await ui.pointer({ type: 'up', x: 20, y: 11, button: 'left' })
 
     // 悬停很久（心心眼），然后让它闲着跑完一整轮小动作（散步、跳舞、喷嚏、缩头……），都不能画崩
     await ui.pointer({ type: 'enter', ...ON_PET })
